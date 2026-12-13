@@ -1,55 +1,116 @@
-# LanChat
+<p align="center">
+  <img src="src/renderer/icon.png" width="96" alt="LanChat" />
+</p>
 
-Yerel ağ için hafif sesli/yazılı sohbet (Electron).
+<h1 align="center">LanChat</h1>
 
-> Bu klasör 2026-12-13'te kurulu uygulamanın `app.asar` paketinden geri çıkarıldı
-> (orijinal proje klasörü kayıptı). `src/` paketteki kodun birebir aynısıdır;
-> `package.json` içindeki `scripts`, `devDependencies` ve `build` bölümleri yeniden yazıldı.
-> 1.4.0'dan itibaren kullanıcı klasörüne (`%LOCALAPPDATA%\Programs\lan-chat`) tek tıkla kurulur
-> ve uygulama içinden kendini günceller.
+<p align="center">
+  <b>Aynı ağdaki arkadaşlarınla sesli ve yazılı sohbet.</b><br />
+  Hesap yok, internet gerekmiyor, sunucu kurmak yok. Kur, aç, konuş.
+</p>
 
-## Komutlar
+<p align="center">
+  <a href="https://github.com/splivie/lanchat/releases/latest/download/LanChat-Kurulum.exe"><img src="https://img.shields.io/badge/Windows_için_indir-LanChat--Kurulum.exe-5865F2?style=for-the-badge&logo=windows&logoColor=white" alt="Windows için indir" /></a>
+</p>
 
-```powershell
-npm install        # bağımlılıklar
-npm start          # geliştirme modunda çalıştır (kurulu LanChat açıksa önce onu kapat — tek örnek kilidi)
-npm run pack       # dist/win-unpacked altına kurulumsuz derleme
-npm run dist       # dist/LanChat-Kurulum.exe kurulum dosyası
-```
+<p align="center">
+  <a href="https://github.com/splivie/lanchat/releases/latest"><img src="https://img.shields.io/github/v/release/splivie/lanchat?label=s%C3%BCr%C3%BCm&color=23a55a" alt="Son sürüm" /></a>
+  <img src="https://img.shields.io/badge/platform-Windows%2010%20%2F%2011-0078D4" alt="Windows 10 / 11" />
+  <img src="https://img.shields.io/badge/lisans-MIT-lightgrey" alt="MIT lisansı" />
+</p>
 
-Kurulu LanChat açıkken test kopyası çalıştırmak için ayrı bir ayar klasörü ver:
+<p align="center">
+  <img src="docs/screenshots/chat.png" alt="LanChat sohbet ekranı" width="900" />
+</p>
 
-```powershell
-$env:LANCHAT_PROFILE = "$env:TEMP\lanchat-dev"; npm start
-```
+## Neden LanChat?
 
-## Yeni sürüm çıkarma (herkese otomatik gider)
+- **Kur ve konuş.** Aynı Wi-Fi'ye ya da modeme bağlı herkes uygulamayı açınca birbirini kendiliğinden bulur. IP yazmak, sunucu kiralamak, hesap açmak yok.
+- **İnternet gerekmez.** Her şey yerel ağında kalır. Sesin, mesajların ve dosyaların dışarı çıkmaz.
+- **Sade.** Reklam, abonelik, e-posta doğrulaması yok. Bir isim seç, gir.
+- **Oyun için yapıldı.** Oyun içinde çalışan bas-konuş ve kısayollar, ekranın köşesinde kimin konuştuğunu gösteren overlay.
 
-1. `package.json` içindeki `version`'ı artır (ör. 1.4.1 → 1.4.2). **Artırmazsan kimseye güncelleme gitmez.**
-2. `npm test` ve `npm run dist`.
-3. Commit + `git push`, sonra yayınla:
+## Özellikler
 
-```powershell
-git tag -a v1.4.2 -m "LanChat 1.4.2"; git push origin v1.4.2
-gh release create v1.4.2 dist\LanChat-Kurulum.exe dist\LanChat-Kurulum.exe.blockmap dist\latest.yml --title "LanChat 1.4.2" --notes "..." --latest
-```
+<table>
+  <tr>
+    <td width="50%" valign="top">
+      <h3>🎙️ Sesli sohbet</h3>
+      Ses kanalları · gürültü bastırma ve yankı engelleme · kişi bazlı ses seviyesi ve “sadece bende sustur” · bas-konuş ya da ses etkinliği · aynı ağda doğrudan bağlantı, düşük gecikme
+    </td>
+    <td width="50%" valign="top">
+      <h3>🖥️ Ekran paylaşımı</h3>
+      Tüm ekran ya da tek pencere · 720p'den 1440p 60 FPS'e kadar · istersen oyunun/videonun sesiyle birlikte
+    </td>
+  </tr>
+  <tr>
+    <td valign="top">
+      <h3>💬 Yazılı sohbet</h3>
+      Kanallar · emoji ve tepkiler · yanıtla, düzenle, sil · @etiket · resim ve dosya (25 MB'a kadar) · sesli mesaj · <b>kalın</b>, <i>italik</i>, spoiler, kod
+    </td>
+    <td valign="top">
+      <h3>🎮 Oyun içinde</h3>
+      Global kısayollar: sustur, sağırlaştır, bas-konuş, overlay · tuş kombinasyonları ve fare yan tuşları · oyunun üstünde konuşanları gösteren overlay
+    </td>
+  </tr>
+</table>
 
-Üç dosya da gerekli: `latest.yml` (uygulamalar yeni sürümü buradan anlar), `.blockmap` (sadece değişen parçalar iner) ve kurulum dosyası.
-Açık olan LanChat'ler en geç 3 saat içinde (ya da bir sonraki açılışta) güncellemeyi indirir ve sağ üstte yeşil **Güncelle** düğmesi çıkar.
-Kısa yol: `$env:GH_TOKEN = gh auth token; npm run release` derleyip v-sürüm release'ini kendisi oluşturur ve yükler.
+Ayrıca: tepside sessizce çalışır ve sağ tıkla açılan mini panelden kanala katılabilirsin · Windows ile başlatma · Çevrimiçi / Boşta / Rahatsız etmeyin durumu · masaüstü bildirimleri.
 
-Kurulum dosyası 100 MB'tan büyük olduğu için repoya değil **Releases** sayfasına yüklenir (GitHub dosya sınırı).
-Güncelleme, repo **public** olduğu için çalışıyor; private yapılırsa uygulamalar yeni sürümü göremez.
-`nsis.guid` değeri 1.2.0 kurulumunun kimliğidir; değiştirilirse yeni kurulum eskisinin üzerine kurulmaz.
-`build/installer.nsh` eski "tüm kullanıcılar" (Program Files) kurulumunu bir kez kaldırır; UTF-8 BOM ile kaydedilmeli.
-Ağ mesaj biçimini (`src/server.js` / `app.js` içindeki `t:` türleri) değiştirmek eski sürümlerle uyumu bozar; geriye uyumlu kal.
+<table>
+  <tr>
+    <td width="50%"><img src="docs/screenshots/voice.png" alt="Ses kanalı" /></td>
+    <td width="50%"><img src="docs/screenshots/keys.png" alt="Tuş atamaları" /></td>
+  </tr>
+  <tr>
+    <td align="center"><sub>Ses kanalı: kim konuşuyor, kim yayında</sub></td>
+    <td align="center"><sub>İstediğin tuşu ya da kombinasyonu ata</sub></td>
+  </tr>
+</table>
 
-## Yapı
+## Nasıl kullanılır
 
-- `src/main.js` — ana süreç: pencere, tepsi + mini panel, oyun içi overlay, kısayollar, ayar dosyaları, ekran paylaşımı, sunucu bulma/barındırma
-- `src/hotkeys.js` — global kısayol motoru (uiohook): kombinasyonlar, fare tuşları, bas-konuş, tuş yakalama
-- `test/` — `npm test` (kısayol motoru + sunucu protokol uyumu)
-- `src/server.js` — WebSocket sohbet sunucusu (ilk açan makine sunucu olur, port 47801+)
-- `src/discovery.js` — LAN'da sunucu keşfi
-- `src/preload.js` — arayüze açılan IPC köprüsü
-- `src/renderer/` — arayüz (`app.js` ana uygulama, `mini.*` tepsi paneli, `overlay.html`, `twemoji/` emoji SVG'leri)
+1. **İndir ve kur.** [LanChat-Kurulum.exe](https://github.com/splivie/lanchat/releases/latest/download/LanChat-Kurulum.exe) dosyasını çalıştır. Kurulum birkaç saniye sürer ve LanChat kendiliğinden açılır.
+2. **Adını yaz.** İstersen bir renk ya da fotoğraf seç.
+3. **Arkadaşların da açsın.** Aynı ağdaysanız hepiniz aynı sunucuda buluşursunuz. Bir ses kanalına tıkla ve konuşmaya başla.
+
+> Windows ilk açılışta **“Bilinmeyen yayımcı”** uyarısı verirse *Ek bilgi → Yine de çalıştır* de.
+> Güvenlik Duvarı izin sorarsa **Özel ağlar**'a izin ver; yoksa arkadaşların sana bağlanamaz.
+
+## Sık sorulanlar
+
+<details>
+<summary><b>Birbirimizi göremiyoruz, “sunucu aranıyor” diyor.</b></summary>
+
+Aynı modeme / Wi-Fi'ye bağlı olduğunuzdan emin olun (misafir ağı ayrı sayılır). Güvenlik Duvarı'nda LanChat'e **Özel ağlar** için izin verin. Olmazsa *Ayarlar → Bağlantı*'da, sunucu olan bilgisayarın IP adresini elle yazabilirsiniz; adres aynı sayfada görünür.
+</details>
+
+<details>
+<summary><b>Sunucu kim? Mesajlar nerede duruyor?</b></summary>
+
+Ağda LanChat'i ilk açan bilgisayar kendiliğinden sunucu olur, diğerleri ona bağlanır. Mesaj geçmişi ve paylaşılan dosyalar o bilgisayarda saklanır ve ağın dışına çıkmaz.
+</details>
+
+<details>
+<summary><b>Overlay oyunun üstünde görünmüyor.</b></summary>
+
+Oyunu <i>Pencereli tam ekran / Kenarlıksız</i> modunda çalıştırın. Özel tam ekran (exclusive fullscreen) modunda Windows başka pencereleri oyunun üstüne çizemez.
+</details>
+
+<details>
+<summary><b>Farklı evlerden, internet üzerinden bağlanabilir miyiz?</b></summary>
+
+LanChat yerel ağ için yapıldı. Hepiniz aynı sanal ağdaysanız (ör. Tailscale, ZeroTier) *Ayarlar → Bağlantı*'ya sunucunun o ağdaki IP'sini yazarak deneyebilirsiniz.
+</details>
+
+<details>
+<summary><b>Mac ya da Linux sürümü var mı?</b></summary>
+
+Şimdilik yalnızca Windows 10 ve 11.
+</details>
+
+---
+
+<p align="center">
+  <sub>MIT lisansı · Geliştiriciler için: <a href="docs/GELISTIRME.md">docs/GELISTIRME.md</a></sub>
+</p>
