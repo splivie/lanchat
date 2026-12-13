@@ -214,6 +214,12 @@ function startServer({ port = 47801, dataFile } = {}) {
       if (end < 0) end = list.length;
       send(ws, { t: 'history', ch: m.ch, messages: list.slice(Math.max(0, end - 50), end), more: end > 50 });
     },
+    // Nabız: istemci sunucunun hâlâ yaşadığını anlasın (sunucu bilgisayarı aniden kapanırsa takılı kalmasın).
+    // Eski istemciler bunu göndermez; eski sunucular bilmediği türü yok sayar.
+    hb(ws) {
+      ws.isAlive = true;
+      send(ws, { t: 'hb' });
+    },
     typing(ws, s, m) {
       broadcast({ t: 'typing', ch: str(m.ch, 64), user: s.userId }, ws);
     },

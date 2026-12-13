@@ -50,6 +50,7 @@ select { cursor: pointer; }
 .swatch.on { border-color: #fff; }
 .spinner { width: 42px; height: 42px; border: 4px solid var(--bg3); border-top-color: var(--accent); border-radius: 50%; animation: spin .8s linear infinite; }
 @keyframes spin { to { transform: rotate(360deg); } }
+body.bg .spinner, body.bg .rec-dot { animation-play-state: paused; }
 #connecting-text { font-size: 18px; color: var(--bright); font-weight: 600; }
 
 /* ---- Butonlar ---- */

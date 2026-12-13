@@ -141,6 +141,11 @@ function createWindow() {
     if (/^https?:/.test(url)) shell.openExternal(url);
     return { action: 'deny' };
   });
+  // Arka plan kısıtlaması kapalı olduğu için sayfa gizlendiğini kendisi anlayamaz; biz söyleyelim
+  // (gizliyken ekran paylaşımı görüntüsü alınmaz, animasyonlar durur).
+  const visible = () => win && !win.isDestroyed() && win.webContents.send('win-visible', win.isVisible() && !win.isMinimized());
+  for (const ev of ['show', 'hide', 'minimize', 'restore']) win.on(ev, visible);
+  win.webContents.on('did-finish-load', visible);
   win.on('maximize', () => win.webContents.send('maximized', true));
   win.on('unmaximize', () => win.webContents.send('maximized', false));
   win.on('close', (e) => {
@@ -203,8 +208,15 @@ function ensureMini() {
       miniHiddenAt = Date.now();
     }
   });
+  // Panel kapalıyken ana pencere ona durum göndermesin (gizli panel boşuna yeniden çizilmesin).
+  mini.on('show', () => miniVisible(true));
+  mini.on('hide', () => miniVisible(false));
   mini.webContents.on('did-finish-load', () => miniState && mini.webContents.send('mini-state', miniState));
   return mini;
+}
+function miniVisible(v) {
+  if (win) win.webContents.send('mini-visible', v);
+  if (v && miniState && mini && !mini.webContents.isLoading()) mini.webContents.send('mini-state', miniState);
 }
 global.toggleMini = () => toggleMini();
 function toggleMini() {
@@ -223,10 +235,12 @@ function toggleMini() {
   m.show();
   m.focus();
 }
+let trayTip = '';
 ipcMain.on('mini-state', (e, st) => {
   miniState = st;
-  if (mini && !mini.isDestroyed()) mini.webContents.send('mini-state', st);
-  if (tray && st) tray.setToolTip(`LanChat — ${st.connected ? `${st.onlineCount} çevrimiçi` : 'bağlanıyor…'}${st.voiceChName ? ` • ${st.voiceChName}` : ''}`);
+  if (mini && !mini.isDestroyed() && mini.isVisible()) mini.webContents.send('mini-state', st);
+  const tip = st ? `LanChat — ${st.connected ? `${st.onlineCount} çevrimiçi` : 'bağlanıyor…'}${st.voiceChName ? ` • ${st.voiceChName}` : ''}` : 'LanChat';
+  if (tray && tip !== trayTip) tray.setToolTip((trayTip = tip));
 });
 ipcMain.on('mini-action', (e, a) => {
   if (!a) return;
@@ -511,19 +525,22 @@ ipcMain.handle('reset-binds', () => {
 // ---- Otomatik güncelleme (GitHub Releases: splivie/lanchat) ----
 // Açılışta ve 3 saatte bir kontrol eder, yeni sürümü arka planda indirir (yalnızca değişen parçalar),
 // kullanıcı "Güncelle"ye basınca ya da uygulama kapanınca kurar.
+// Modül ilk denetime kadar yüklenmez: açılış hafif kalsın.
 let updater = null;
+let updaterEnabled = false;
 let updateState = { state: 'idle' };
 function sendUpdate(st) {
   updateState = { ...st, current: app.getVersion() };
   if (win) win.webContents.send('update-state', updateState);
 }
-function setupUpdater() {
-  if (!app.isPackaged) return; // geliştirme kopyası güncellenmez
+function loadUpdater() {
+  if (updater || !updaterEnabled) return updater;
   try {
     ({ autoUpdater: updater } = require('electron-updater'));
   } catch (e) {
     console.warn('güncelleyici yüklenemedi', e.message);
-    return;
+    updaterEnabled = false;
+    return null;
   }
   updater.autoDownload = true;
   updater.autoInstallOnAppQuit = true;
@@ -533,14 +550,49 @@ function setupUpdater() {
   updater.on('download-progress', (p) => sendUpdate({ state: 'downloading', version: updateState.version, percent: Math.round(p.percent || 0) }));
   updater.on('update-downloaded', (i) => sendUpdate({ state: 'ready', version: i.version }));
   updater.on('error', (e) => sendUpdate({ state: 'error', message: String((e && e.message) || e).split('\n')[0].slice(0, 200) }));
-  const check = () => updater.checkForUpdates().catch(() => {});
-  setTimeout(check, 8000);
-  setInterval(check, 3 * 60 * 60 * 1000);
+  return updater;
 }
-ipcMain.handle('update-state', () => ({ ...updateState, current: app.getVersion(), enabled: !!updater }));
+// Denetim hafif yoldan yapılır: electron-updater her denetimde ayrı bir tarayıcı oturumu açıp ~35 MB
+// bellek tutuyor. Sürüm dosyasını kendimiz okuyoruz; güncelleyici yalnızca yeni sürüm varsa yüklenir.
+const LATEST_YML = 'https://github.com/splivie/lanchat/releases/latest/download/latest.yml';
+function isNewer(a, b) {
+  const pa = String(a).split('.').map(Number);
+  const pb = String(b).split('.').map(Number);
+  for (let i = 0; i < 3; i++) if ((pa[i] || 0) !== (pb[i] || 0)) return (pa[i] || 0) > (pb[i] || 0);
+  return false;
+}
+async function remoteVersion() {
+  // Node'un fetch'i değil Electron'unki: Node TLS'i ilk kullanımda ~35 MB tutuyor, net.fetch ~1 MB.
+  const r = await require('electron').net.fetch(LATEST_YML, { cache: 'no-store', signal: AbortSignal.timeout(20000) });
+  if (!r.ok) throw new Error(`Sürüm bilgisi alınamadı (HTTP ${r.status})`);
+  const m = (await r.text()).match(/^version:\s*['"]?(\d+\.\d+\.\d+)/m);
+  if (!m) throw new Error('Sürüm bilgisi okunamadı');
+  return m[1];
+}
+async function checkUpdates() {
+  if (updateState.state === 'downloading' || updateState.state === 'ready' || updateState.state === 'checking') return;
+  if (!updater) {
+    sendUpdate({ state: 'checking' });
+    try {
+      if (!isNewer(await remoteVersion(), app.getVersion())) return sendUpdate({ state: 'none' });
+    } catch (e) {
+      return sendUpdate({ state: 'error', message: String(e.message || e).slice(0, 200) });
+    }
+    updateState = { state: 'idle' };
+  }
+  const u = loadUpdater();
+  if (u) await u.checkForUpdates().catch(() => {});
+}
+function setupUpdater() {
+  if (!app.isPackaged) return; // geliştirme kopyası güncellenmez
+  updaterEnabled = true;
+  setTimeout(checkUpdates, 30000);
+  setInterval(checkUpdates, 3 * 60 * 60 * 1000);
+}
+ipcMain.handle('update-state', () => ({ ...updateState, current: app.getVersion(), enabled: updaterEnabled }));
 ipcMain.handle('update-check', async () => {
-  if (!updater) return { ...updateState, enabled: false };
-  if (updateState.state !== 'downloading' && updateState.state !== 'ready') await updater.checkForUpdates().catch(() => {});
+  if (!updaterEnabled) return { ...updateState, enabled: false };
+  await checkUpdates();
   return updateState;
 });
 ipcMain.handle('update-install', () => {
@@ -576,7 +628,11 @@ app.whenReady().then(() => {
     if (win) win.webContents.send('idle', powerMonitor.getSystemIdleTime());
   }, 30000);
   // Uykudan/kilitten dönünce kaçırılmış tuş bırakmaları yüzünden takılı kalmasın.
-  powerMonitor.on('resume', () => hotkeys.releaseAll());
+  // Uykudan dönünce sunucu bağlantısı ölmüş olabilir: arayüz hemen yoklasın.
+  powerMonitor.on('resume', () => {
+    hotkeys.releaseAll();
+    if (win) win.webContents.send('resumed');
+  });
   powerMonitor.on('unlock-screen', () => hotkeys.releaseAll());
   applyBinds();
   setupUpdater();

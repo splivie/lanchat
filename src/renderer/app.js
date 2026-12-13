@@ -127,6 +127,15 @@ function showConnecting(text, sub) {
   $('#connecting-text').textContent = text;
   if (sub) $('#connecting-sub').textContent = sub;
 }
+// Pencere tepsideyken/simge durumundayken: animasyonlar durur, ekran paylaşımı görüntüsü istenmez.
+// (Arka plan kısıtlaması kapalı olduğundan document.hidden hep false; bilgiyi ana süreç verir.)
+let winHidden = false;
+function setWinHidden(h) {
+  if (h === winHidden) return;
+  winHidden = h;
+  document.body.classList.toggle('bg', h);
+  for (const id of V.peers.keys()) sendWatch(id);
+}
 let connectTry = 0;
 async function connect() {
   showConnecting(connectTry ? 'Yeniden bağlanılıyor…' : 'Sunucu aranıyor…');
@@ -160,6 +169,7 @@ async function connect() {
     send({ t: 'hello', user: S.me });
   };
   ws.onmessage = (e) => {
+    S.lastMsg = Date.now();
     let m;
     try { m = JSON.parse(e.data); } catch { return; }
     const h = ON[m.t];
@@ -167,21 +177,52 @@ async function connect() {
   };
   ws.onclose = () => {
     clearTimeout(timeout);
-    if (S.ws !== ws) return;
-    S.connected = false;
-    const want = V.ch;
-    if (V.ch) leaveVoice(true);
-    S.voiceWant = want || S.voiceWant;
-    connectTry++;
-    showConnecting('Bağlantı koptu, yeniden bağlanılıyor…');
-    setTimeout(connect, 500 + Math.random() * 1000);
+    connectionLost(ws);
   };
 }
+function connectionLost(ws) {
+  if (S.ws !== ws) return;
+  S.connected = false;
+  const want = V.ch;
+  if (V.ch) leaveVoice(true);
+  S.voiceWant = want || S.voiceWant;
+  connectTry++;
+  showConnecting('Bağlantı koptu, yeniden bağlanılıyor…');
+  setTimeout(connect, 500 + Math.random() * 1000);
+}
+// Sunucu bilgisayarı aniden kapanır, uyur ya da ağdan düşerse TCP bunu kendiliğinden fark etmez;
+// nabız gelmezse bağlantıyı bırakıp yeniden ara (yeni sunucuyu bul ya da sunucu ol).
+// Nabız yalnızca 1.4.2+ sunucularda var; eski sunucuda bu denetim devreye girmez.
+const HB_EVERY = 5000;
+const HB_DEAD = 15000;
+let hbTick = Date.now();
+function dropConnection() {
+  const ws = S.ws;
+  if (!ws) return;
+  ws.onclose = null;
+  try { ws.close(); } catch {}
+  connectionLost(ws);
+}
+setInterval(() => {
+  const now = Date.now();
+  const slept = now - hbTick > HB_EVERY * 2; // bilgisayar uyudu: önce bir şans ver
+  hbTick = now;
+  if (!S.connected || !S.hbOk || !S.ws || S.ws.readyState !== 1) return;
+  if (slept) S.lastMsg = now;
+  else if (now - S.lastMsg > HB_DEAD) return dropConnection();
+  send({ t: 'hb' });
+}, HB_EVERY);
 
 const ON = {
+  hb() {
+    S.hbOk = true;
+  },
   welcome(m) {
     S.connected = true;
     connectTry = 0;
+    S.hbOk = false;
+    S.lastMsg = Date.now();
+    send({ t: 'hb' }); // sunucu nabzı destekliyor mu?
     S.serverName = m.name;
     S.channels = m.channels;
     S.messages = m.messages;
@@ -682,9 +723,8 @@ function renderTyping() {
   const now = Date.now();
   const t = S.typing[S.view.ch] || {};
   const ids = Object.keys(t).filter((id) => now - t[id] < 4000 && id !== S.me.id);
-  box.innerHTML = ids.length
-    ? ids.map((id) => `<b>${esc(user(id).name)}</b>`).join(', ') + (ids.length > 1 ? ' yazıyor…' : ' yazıyor…')
-    : '';
+  const html = ids.length ? ids.map((id) => `<b>${esc(user(id).name)}</b>`).join(', ') + ' yazıyor…' : '';
+  if (box.innerHTML !== html) box.innerHTML = html;
 }
 setInterval(renderTyping, 1500);
 
@@ -935,9 +975,38 @@ function audioCtx() {
   V.gate.connect(V.dest);
   V.gate.connect(V.monitor);
   V.monitor.connect(ctx.destination);
+  V.meterBuf = new Float32Array(V.analyser.fftSize);
   applyAudioSettings();
-  setInterval(meterTick, 40);
   return ctx;
+}
+// Ses motoru yalnızca mikrofon açıkken (ses kanalı / mikrofon testi) çalışır;
+// kanal dışındayken uyur ki boştayken işlemci ve ses aygıtı boşuna meşgul olmasın.
+let meterTimer = null;
+let suspendTimer = null;
+function meterOn() {
+  clearTimeout(suspendTimer);
+  if (V.ctx.state !== 'running') V.ctx.resume().catch(() => {});
+  if (!meterTimer) meterTimer = setInterval(meterTick, 40);
+}
+function meterOff() {
+  clearInterval(meterTimer);
+  meterTimer = null;
+  V.level = -100;
+  if (V.open) {
+    V.open = false;
+    V.gate.gain.setTargetAtTime(0, V.ctx.currentTime, 0.03);
+  }
+  if (V.speaking) {
+    V.speaking = false;
+    if (V.ch) send({ t: 'voice_state', speaking: false });
+  }
+  for (const fn of levelListeners) fn(-100, S.settings.threshold, false);
+}
+function audioIdleSoon() {
+  clearTimeout(suspendTimer);
+  suspendTimer = setTimeout(() => {
+    if (V.ctx && !V.raw && !V.ch && V.ctx.state === 'running') V.ctx.suspend().catch(() => {});
+  }, 4000);
 }
 function applyAudioSettings() {
   if (!V.ctx) return;
@@ -973,21 +1042,26 @@ async function startMic() {
   }
   V.src = ctx.createMediaStreamSource(V.raw);
   V.src.connect(V.gain);
+  meterOn();
 }
 function stopMic() {
   if (V.src) V.src.disconnect();
   if (V.raw) V.raw.getTracks().forEach((t) => t.stop());
   V.raw = V.src = null;
+  if (V.ctx) {
+    meterOff();
+    audioIdleSoon();
+  }
 }
 const micTrack = () => (audioCtx(), V.dest.stream.getAudioTracks()[0]);
 
 // Ses seviyesi, gürültü kapısı, konuşma algılama
 const levelListeners = new Set();
 function meterTick() {
-  const buf = new Float32Array(V.analyser.fftSize);
+  const buf = V.meterBuf;
   V.analyser.getFloatTimeDomainData(buf);
   let sum = 0;
-  for (const x of buf) sum += x * x;
+  for (let i = 0; i < buf.length; i++) sum += buf[i] * buf[i];
   const rms = Math.sqrt(sum / buf.length);
   const db = rms > 0 ? clamp(20 * Math.log10(rms), -100, 0) : -100;
   V.level = V.level * 0.5 + db * 0.5;
@@ -1159,6 +1233,12 @@ async function onSignal(from, data) {
     p = createPeer(from);
   }
   const pc = p.pc;
+  // İzleyicinin penceresi gizliyse ona ekran görüntüsü kodlamayı duraklat (ses akmaya devam eder).
+  if ('watch' in data) {
+    p.watch = !!data.watch;
+    applyBitrates(p);
+    return;
+  }
   try {
     if (data.desc) {
       const desc = { type: data.desc.type, sdp: mungeOpus(data.desc.sdp) };
@@ -1196,7 +1276,11 @@ async function applyBitrates(p) {
   };
   set(p.audio, S.settings.bitrate * 1000, { priority: 'high', networkPriority: 'high' });
   const q = SCREEN_Q[S.settings.screenQuality] || SCREEN_Q['1080p30'];
-  for (const s of p.screen) if (s.track?.kind === 'video') set(s, q[3]);
+  for (const s of p.screen) if (s.track?.kind === 'video') set(s, q[3], { active: p.watch !== false });
+}
+// Pencere gizlenince/açılınca ses kanalındakilere "izliyorum / izlemiyorum" de.
+function sendWatch(id) {
+  if (V.peers.has(id)) sig(id, { watch: !winHidden });
 }
 function applyRemoteEl(id, a) {
   const st = S.settings;
@@ -1219,6 +1303,7 @@ function onRemoteTrack(id, e) {
     a.play().catch(() => {});
     r.els.push(a);
   } else {
+    if (winHidden) sendWatch(id);
     r.video = new MediaStream([e.track]);
     e.track.addEventListener('unmute', renderStage);
     renderStage();
@@ -1437,6 +1522,7 @@ function sfx(kind) {
     o.start(at);
     o.stop(at + d + 0.02);
   }
+  audioIdleSoon();
 }
 
 // ============ Açılır pencereler ============
@@ -1968,7 +2054,9 @@ async function onMiniAction(a) {
     case 'status': S.me.status = a.status; S.autoIdled = false; return saveProfile();
   }
 }
-setInterval(pushMini, 2000);
+// Panel açıkken ping gibi canlı değerler için yenile; kapalıyken olaylar yeterli.
+let miniOpen = false;
+setInterval(() => miniOpen && pushMini(), 2000);
 
 // ============ Giriş ============
 function showLogin() {
@@ -2034,6 +2122,16 @@ function init() {
     LAN.updateState().then(onUpdateState);
     LAN.onMiniAction(onMiniAction);
     LAN.onMiniRequest(() => { clearTimeout(miniTimer); miniTimer = null; LAN.miniState(miniSnapshot()); });
+    if (LAN.onWinVisible) LAN.onWinVisible((v) => setWinHidden(!v));
+    if (LAN.onMiniVisible) LAN.onMiniVisible((v) => { miniOpen = !!v; if (v) pushMini(); });
+    // Uykudan dönüş: bağlantı ölmüş olabilir, 5 sn içinde nabız gelmezse yeniden bağlan.
+    if (LAN.onResumed) LAN.onResumed(() => {
+      if (!S.connected || !S.hbOk) return;
+      const at = Date.now();
+      hbTick = at;
+      send({ t: 'hb' });
+      setTimeout(() => { if (S.connected && S.lastMsg < at) dropConnection(); }, 5000);
+    });
     LAN.onIdle((sec) => {
       if (!S.me || S.settings.autoIdle === false) return;
       if (sec >= 600 && (S.me.status || 'online') === 'online') { S.me.status = 'idle'; S.autoIdled = true; saveProfile(); }
@@ -2044,7 +2142,7 @@ function init() {
   window.addEventListener('focus', () => {
     if (S.view.type === 'text' && S.unread[S.view.ch]) { delete S.unread[S.view.ch]; renderChannels(); }
   });
-  document.addEventListener('mousedown', () => V.ctx && V.ctx.resume(), { once: true });
+  document.addEventListener('mousedown', () => { if (V.ctx) { V.ctx.resume(); audioIdleSoon(); } }, { once: true });
   if (S.me && S.me.id && S.me.name) start();
   else showLogin();
 }

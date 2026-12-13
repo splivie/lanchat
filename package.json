@@ -1,7 +1,7 @@
 {
   "name": "lan-chat",
   "productName": "LanChat",
-  "version": "1.4.1",
+  "version": "1.4.2",
   "description": "Yerel ağ için hafif sesli/yazılı sohbet",
   "main": "src/main.js",
   "author": "talha",

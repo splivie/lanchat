@@ -103,3 +103,26 @@ test('a corrupted state file falls back to the last temp write', async () => {
   a.ws.close();
   srv.close();
 });
+
+test('heartbeat: server answers hb only to the sender, ignores it before hello', async () => {
+  const srv = await startServer({ port: 47955 });
+  const a = await client(47955, { id: 'a1', name: 'Ali' });
+  const b = await client(47955, { id: 'b1', name: 'Veli' });
+  await a.wait((m) => m.t === 'welcome');
+  await b.wait((m) => m.t === 'welcome');
+  a.send({ t: 'hb' });
+  await a.wait((m) => m.t === 'hb');
+  await assert.rejects(b.wait((m) => m.t === 'hb', 300), /timeout/);
+  // hello göndermemiş bağlantıya nabız cevabı yok
+  const raw = new WebSocket('ws://127.0.0.1:47955');
+  await new Promise((r) => raw.on('open', r));
+  let got = false;
+  raw.on('message', (d) => { if (JSON.parse(d).t === 'hb') got = true; });
+  raw.send(JSON.stringify({ t: 'hb' }));
+  await new Promise((r) => setTimeout(r, 300));
+  assert.strictEqual(got, false);
+  raw.close();
+  a.ws.close();
+  b.ws.close();
+  srv.close();
+});

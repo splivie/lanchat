@@ -43,6 +43,16 @@ Kısa yol: `$env:GH_TOKEN = gh auth token; npm run release` derleyip release'i k
 - `nsis.guid` 1.2.0 kurulumunun kimliğidir; değiştirilirse yeni kurulum eskisinin üzerine kurulmaz.
 - `build/installer.nsh` eski "tüm kullanıcılar" (Program Files) kurulumunu bir kez kaldırır; UTF-8 BOM ile kaydedilmeli.
 - Ağ mesaj biçimini (`src/server.js` / `app.js` içindeki `t:` türleri) değiştirmek eski sürümlerle uyumu bozar; geriye uyumlu kal.
+  Yeni şeyler yalnızca **ek** olarak gelir, eski taraf bilmediğini yok sayar:
+  - `{t:'hb'}` (1.4.2): istemci 5 sn'de bir sorar, sunucu yanıtlar. 15 sn ses yoksa istemci bağlantıyı bırakıp yeniden arar. Eski sunucu yanıtlamazsa denetim kapalı kalır.
+  - `signal` içinde `{watch:false|true}` (1.4.2): penceresi gizli olan izleyiciye ekran paylaşımı görüntüsü kodlanmaz (ses sürer).
+
+## Performans notları
+
+- Güncelleme denetimi `electron.net.fetch` ile yapılır. Node'un `fetch`/`https`'i ana süreçte ilk kullanımda ~35 MB tutuyor, ayrıca `electron-updater` her denetimde ayrı oturum açıyor; bu yüzden `electron-updater` yalnızca yeni sürüm bulununca yüklenir.
+- Ses motoru (AudioContext + seviye ölçer) yalnızca mikrofon açıkken çalışır, kanal dışında 4 sn sonra uyur.
+- `backgroundThrottling: false` olduğu için `document.hidden` hep false; pencere görünürlüğü ana süreçten `win-visible` ile gelir.
+- Bellek ölçmek için: `--inspect=9229` ile aç, `app.getAppMetrics()`'e bak (Görev Yöneticisi'ndeki "Bellek" = özel çalışma kümesi).
 
 ## Yapı
 
