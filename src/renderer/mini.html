@@ -1,0 +1,48 @@
+<!doctype html>
+<html lang="tr">
+<head>
+  <meta charset="utf-8" />
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self' file:; img-src 'self' file: data: http:; style-src 'self' file: 'unsafe-inline'; script-src 'self' file:" />
+  <title>LanChat</title>
+  <link rel="stylesheet" href="mini.css" />
+</head>
+<body>
+  <div id="app">
+    <header>
+      <img src="icon.png" class="logo" alt="" />
+      <div class="hmeta">
+        <div id="srv">LanChat</div>
+        <div id="sub"><span class="dot"></span><span id="online">Bağlanıyor…</span></div>
+      </div>
+      <button class="ib" id="b-settings" title="Ayarlar"></button>
+      <button class="ib" id="b-open" title="LanChat'i aç"></button>
+    </header>
+    <section id="voice-card" class="hidden"></section>
+    <section id="vchans"></section>
+    <section id="chat">
+      <div id="ttabs"></div>
+      <div id="msgs"></div>
+      <form id="form" autocomplete="off"><input id="inp" maxlength="4000" /><button class="ib" id="b-send" title="Gönder"></button></form>
+    </section>
+    <footer>
+      <div id="me"></div>
+      <button class="ib danger" id="b-quit" title="LanChat'ten çık"></button>
+    </footer>
+  </div>
+  <div id="picker" class="hidden">
+    <div class="pk-head"><b>Yayın başlat</b><button class="ib" id="pk-x"></button></div>
+    <div class="pk-tabs" id="pk-tabs"></div>
+    <div class="pk-grid" id="pk-grid"></div>
+    <div class="pk-opts">
+      <select id="pk-q">
+        <option value="720p30">720p 30 FPS</option><option value="1080p30" selected>1080p 30 FPS</option><option value="1080p60">1080p 60 FPS</option><option value="1440p60">1440p 60 FPS</option>
+      </select>
+      <label class="chk"><input type="checkbox" id="pk-audio" /> Sistem sesi</label>
+    </div>
+    <button class="go" id="pk-go">Yayına başla</button>
+  </div>
+  <script src="icons.js"></script>
+  <script src="twemoji-list.js"></script>
+  <script src="mini.js"></script>
+</body>
+</html>

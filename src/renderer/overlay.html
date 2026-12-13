@@ -1,0 +1,48 @@
+<!doctype html>
+<html>
+<head>
+  <meta charset="utf-8" />
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self' file:; img-src data: http: file:; style-src 'unsafe-inline'; script-src 'unsafe-inline' 'self' file:" />
+  <style>
+    html, body { margin: 0; height: 100%; background: transparent; overflow: hidden; font: 600 14px "Segoe UI", system-ui, sans-serif; color: #fff; user-select: none; }
+    body { display: flex; padding: 4px; box-sizing: border-box; }
+    body.r { justify-content: flex-end; } body.b { align-items: flex-end; }
+    #root { display: flex; flex-direction: column; gap: 4px; }
+    body.r #root { align-items: flex-end; transform-origin: 100% 0; } body.b #root { transform-origin: 0 100%; } body.r.b #root { transform-origin: 100% 100%; }
+    #root { transform-origin: 0 0; }
+    .ch { display: flex; align-items: center; gap: 5px; font-size: 11px; color: #dbdee1; background: #111214d9; border-radius: 4px; padding: 3px 8px; width: max-content; text-transform: uppercase; letter-spacing: .03em; }
+    .u { display: flex; align-items: center; gap: 8px; background: #111214cc; border-radius: 16px; padding: 3px 10px 3px 3px; width: max-content; max-width: 300px; transition: background .1s; }
+    .u.sp { background: #111214f2; }
+    .av { width: 26px; height: 26px; border-radius: 50%; display: grid; place-items: center; font-size: 12px; background-size: cover; background-position: center; flex-shrink: 0; box-shadow: 0 0 0 2px transparent; transition: box-shadow .1s; }
+    .u.sp .av { box-shadow: 0 0 0 2px #23a55a; }
+    .n { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; text-shadow: 0 1px 2px #000; color: #b5bac1; }
+    .u.sp .n { color: #fff; }
+    .i { display: flex; gap: 3px; color: #f23f43; }
+    .live { background: #f23f43; color: #fff; font-size: 9px; font-weight: 800; border-radius: 3px; padding: 0 4px; }
+    svg { display: block; }
+  </style>
+</head>
+<body>
+  <div id="root"></div>
+  <script src="icons.js"></script>
+  <script>
+    const root = document.getElementById('root');
+    const esc = (s) => String(s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
+    const ic = (n, s = 14) => `<svg width="${s}" height="${s}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">${ICONS[n]}</svg>`;
+    window.lan.onOverlayState((s) => {
+      if (!s) return (root.innerHTML = '');
+      const cfg = s.cfg || {};
+      const c = cfg.corner || 'tl';
+      document.body.className = (c.endsWith('r') ? 'r ' : '') + (c.startsWith('b') ? 'b' : '');
+      root.style.transform = `scale(${cfg.scale || 1})`;
+      root.style.opacity = cfg.opacity || 0.85;
+      const list = cfg.onlySpeaking ? s.members.filter((m) => m.speaking) : s.members;
+      root.innerHTML = `<div class="ch">${ic('volume-2', 12)} ${esc(s.channel)}</div>` + list.map((m) => {
+        const av = m.avatar ? `style="background-image:url('${esc(m.avatar)}')"` : `style="background:${esc(m.color || '#5865f2')}"`;
+        const icons = (m.deaf ? ic('headphone-off') : m.muted ? ic('mic-off') : '') + (m.sharing ? '<span class="live">CANLI</span>' : '');
+        return `<div class="u ${m.speaking ? 'sp' : ''}"><div class="av" ${av}>${m.avatar ? '' : esc((m.name || '?')[0].toUpperCase())}</div><span class="n">${esc(m.name)}</span>${icons ? `<span class="i">${icons}</span>` : ''}</div>`;
+      }).join('');
+    });
+  </script>
+</body>
+</html>

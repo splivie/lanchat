@@ -1,0 +1,44 @@
+{
+  "name": "lan-chat",
+  "productName": "LanChat",
+  "version": "1.2.0",
+  "description": "Yerel ağ için hafif sesli/yazılı sohbet",
+  "main": "src/main.js",
+  "author": "talha",
+  "license": "MIT",
+  "scripts": {
+    "start": "electron .",
+    "pack": "electron-builder --win --dir",
+    "dist": "electron-builder --win"
+  },
+  "dependencies": {
+    "uiohook-napi": "^1.5.5",
+    "ws": "^8.18.0"
+  },
+  "devDependencies": {
+    "electron": "44.4.5",
+    "electron-builder": "^26.0.0"
+  },
+  "build": {
+    "appId": "com.talha.lanchat",
+    "productName": "LanChat",
+    "files": [
+      "src/**/*",
+      "package.json"
+    ],
+    "asarUnpack": [
+      "node_modules/uiohook-napi/**"
+    ],
+    "win": {
+      "target": "nsis",
+      "icon": "build/icon.ico"
+    },
+    "nsis": {
+      "oneClick": false,
+      "perMachine": true,
+      "allowToChangeInstallationDirectory": true,
+      "uninstallerIcon": "build/icon.ico",
+      "artifactName": "LanChat-Kurulum.exe"
+    }
+  }
+}
