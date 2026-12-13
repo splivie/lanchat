@@ -26,6 +26,11 @@ svg { display: block; flex-shrink: 0; }
 .tb-btns button { width: 44px; height: 100%; color: var(--muted); display: grid; place-items: center; }
 .tb-btns button:hover { background: var(--bg3); color: var(--bright); }
 .tb-btns button.close:hover { background: var(--red); }
+.tb-btns button.tb-update { width: auto; padding: 0 12px; margin: 3px 6px; height: 22px; border-radius: 4px; background: var(--green); color: #fff; font-size: 12px; font-weight: 600; }
+.tb-btns button.tb-update:hover { background: #1f8b4c; color: #fff; }
+.upd-row { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
+.upd-bar { height: 6px; background: var(--bg0); border-radius: 3px; overflow: hidden; width: 220px; }
+.upd-bar > i { display: block; height: 100%; background: var(--green); }
 body.web .tb-btns { display: none; }
 
 /* ---- Tam ekran katmanlar ---- */

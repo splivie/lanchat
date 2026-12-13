@@ -508,6 +508,49 @@ ipcMain.handle('reset-binds', () => {
   return config.binds;
 });
 
+// ---- Otomatik güncelleme (GitHub Releases: splivie/lanchat) ----
+// Açılışta ve 3 saatte bir kontrol eder, yeni sürümü arka planda indirir (yalnızca değişen parçalar),
+// kullanıcı "Güncelle"ye basınca ya da uygulama kapanınca kurar.
+let updater = null;
+let updateState = { state: 'idle' };
+function sendUpdate(st) {
+  updateState = { ...st, current: app.getVersion() };
+  if (win) win.webContents.send('update-state', updateState);
+}
+function setupUpdater() {
+  if (!app.isPackaged) return; // geliştirme kopyası güncellenmez
+  try {
+    ({ autoUpdater: updater } = require('electron-updater'));
+  } catch (e) {
+    console.warn('güncelleyici yüklenemedi', e.message);
+    return;
+  }
+  updater.autoDownload = true;
+  updater.autoInstallOnAppQuit = true;
+  updater.on('checking-for-update', () => sendUpdate({ state: 'checking' }));
+  updater.on('update-not-available', () => sendUpdate({ state: 'none' }));
+  updater.on('update-available', (i) => sendUpdate({ state: 'downloading', version: i.version, percent: 0 }));
+  updater.on('download-progress', (p) => sendUpdate({ state: 'downloading', version: updateState.version, percent: Math.round(p.percent || 0) }));
+  updater.on('update-downloaded', (i) => sendUpdate({ state: 'ready', version: i.version }));
+  updater.on('error', (e) => sendUpdate({ state: 'error', message: String((e && e.message) || e).split('\n')[0].slice(0, 200) }));
+  const check = () => updater.checkForUpdates().catch(() => {});
+  setTimeout(check, 8000);
+  setInterval(check, 3 * 60 * 60 * 1000);
+}
+ipcMain.handle('update-state', () => ({ ...updateState, current: app.getVersion(), enabled: !!updater }));
+ipcMain.handle('update-check', async () => {
+  if (!updater) return { ...updateState, enabled: false };
+  if (updateState.state !== 'downloading' && updateState.state !== 'ready') await updater.checkForUpdates().catch(() => {});
+  return updateState;
+});
+ipcMain.handle('update-install', () => {
+  if (!updater || updateState.state !== 'ready') return false;
+  quitting = true; // tepsiye küçültme kapatmayı engellemesin
+  flushUiStore();
+  setImmediate(() => updater.quitAndInstall(true, true)); // sessiz kur, bitince yeniden aç
+  return true;
+});
+
 app.whenReady().then(() => {
   hotkeys.keyNames = keyNames();
   loadConfig();
@@ -536,6 +579,7 @@ app.whenReady().then(() => {
   powerMonitor.on('resume', () => hotkeys.releaseAll());
   powerMonitor.on('unlock-screen', () => hotkeys.releaseAll());
   applyBinds();
+  setupUpdater();
 });
 
 app.on('second-instance', showWin);

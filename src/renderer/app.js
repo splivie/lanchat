@@ -1751,9 +1751,26 @@ const PAGES = {
       el('h3', {}, 'Sesler'), list);
   },
 
-  async general(page) {
+  async general(page, cleanup) {
     const cfg = LAN ? await LAN.getConfig() : {};
+    const upd = el('div', { class: 'upd-row' });
+    const drawUpd = (st) => {
+      upd.innerHTML = '';
+      const busy = st.state === 'checking' || st.state === 'downloading';
+      upd.append(el('div', {}, el('div', {}, `Yüklü sürüm: v${st.current || S.version || '?'}`), el('div', { class: 'd muted small' }, updateText(st))));
+      if (st.state === 'downloading') upd.append(el('div', { class: 'upd-bar' }, el('i', { style: { width: `${st.percent || 0}%` } })));
+      if (st.state === 'ready') upd.append(el('button', { class: 'btn green', onclick: installUpdate }, 'Yeniden başlat ve güncelle'));
+      else upd.append(el('button', { class: 'btn subtle', disabled: busy || st.enabled === false, onclick: async () => { drawUpd({ ...S.update, state: 'checking' }); drawUpd(await LAN.updateCheck()); } }, 'Güncellemeleri kontrol et'));
+    };
+    if (LAN) {
+      drawUpd({ ...S.update, ...(await LAN.updateState()) });
+      updateListeners.add(drawUpd);
+      cleanup.push(() => updateListeners.delete(drawUpd));
+    }
     page.append(el('h2', {}, 'Genel'),
+      el('h3', {}, 'Güncellemeler'), upd,
+      el('div', { class: 'muted small' }, 'Yeni sürümler açılışta ve 3 saatte bir kontrol edilir, arka planda indirilir. Hazır olunca sağ üstte "Güncelle" düğmesi çıkar; basmazsan LanChat\'ten tamamen çıkınca kurulur.'),
+      el('hr'), el('h3', {}, 'Uygulama'),
       toggleRow('Kapatınca simge durumuna küçült', 'X\'e basınca uygulama kapanmaz, sağ alttaki tepside çalışmaya devam eder (sesli sohbet kopmaz).', cfg.closeToTray !== false, (v) => LAN && LAN.setConfig({ closeToTray: v })),
       toggleRow('Windows ile başlat', 'Bilgisayar açılınca LanChat arka planda başlar.', !!cfg.autostart, (v) => LAN && LAN.setConfig({ autostart: v })),
       toggleRow('Otomatik "Boşta" durumu', '10 dakika klavye/fare kullanılmazsa durumun Boşta olur.', S.settings.autoIdle !== false, (v) => setS('autoIdle', v)));
@@ -1877,6 +1894,37 @@ function setPtt(down) {
   } else V.pttTimer = setTimeout(() => { if (V.ptt && V.ch && !S.muted && !S.deaf) sfx('pttOff'); V.ptt = false; }, S.settings.pttDelay);
 }
 
+// ============ Güncelleme ============
+S.update = { state: 'idle' };
+const updateListeners = new Set();
+function updateText(st) {
+  switch (st.state) {
+    case 'checking': return 'Güncellemeler kontrol ediliyor…';
+    case 'none': return 'En güncel sürümü kullanıyorsun.';
+    case 'downloading': return `v${st.version} indiriliyor… %${st.percent || 0}`;
+    case 'ready': return `v${st.version} indirildi, kurulmaya hazır.`;
+    case 'error': return `Güncelleme kontrol edilemedi: ${st.message || 'bilinmeyen hata'}`;
+    default: return st.enabled === false ? 'Geliştirme kopyasında otomatik güncelleme kapalı.' : 'Henüz kontrol edilmedi.';
+  }
+}
+function onUpdateState(st) {
+  const was = S.update.state;
+  S.update = { ...S.update, ...st };
+  const btn = $('#tb-update');
+  btn.classList.toggle('hidden', st.state !== 'ready');
+  if (st.state === 'ready') {
+    btn.textContent = `v${st.version} için güncelle`;
+    if (was !== 'ready') toast(`LanChat v${st.version} indirildi. Sağ üstteki "Güncelle"ye basınca kurulur.`, 6000);
+  }
+  updateListeners.forEach((f) => f(S.update));
+}
+function installUpdate() {
+  const go = async () => { if (!(await LAN.updateInstall())) toast('Güncelleme henüz hazır değil.'); };
+  if (!V.ch) return go();
+  const m = modal('Şimdi güncellensin mi?', [el('div', { class: 'muted' }, 'LanChat birkaç saniyeliğine kapanıp yeni sürümle açılacak; ses kanalından çıkıp otomatik geri bağlanırsın.')],
+    [['Vazgeç', () => m.close(), 'subtle'], ['Yeniden başlat', () => { m.close(true); go(); }, 'primary']]);
+}
+
 // ============ Tepsi mini paneli ============
 let miniTimer = null;
 S.miniText = null;
@@ -1981,6 +2029,9 @@ function init() {
     });
     LAN.getConfig().then((c) => { S.binds = c.binds || {}; });
     LAN.info().then((i) => { S.version = i.version; });
+    $('#tb-update').onclick = installUpdate;
+    LAN.onUpdateState(onUpdateState);
+    LAN.updateState().then(onUpdateState);
     LAN.onMiniAction(onMiniAction);
     LAN.onMiniRequest(() => { clearTimeout(miniTimer); miniTimer = null; LAN.miniState(miniSnapshot()); });
     LAN.onIdle((sec) => {
