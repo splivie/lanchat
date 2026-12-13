@@ -36,9 +36,21 @@ function toast(text, ms = 2600) {
   $('#toasts').append(t);
   setTimeout(() => t.remove(), ms);
 }
+// Ayarlar ana süreçteki settings.json dosyasında tutulur (localStorage yalnızca yedek ve eski sürümden geçiş için).
+const FILE_STORE = (() => { try { return LAN && LAN.storeAll ? LAN.storeAll() || {} : null; } catch { return null; } })();
 const store = {
-  get(k, d) { try { const v = localStorage.getItem(k); return v ? JSON.parse(v) : d; } catch { return d; } },
-  set(k, v) { try { localStorage.setItem(k, JSON.stringify(v)); } catch {} },
+  get(k, d) {
+    if (FILE_STORE && k in FILE_STORE) return FILE_STORE[k];
+    let v;
+    try { const raw = localStorage.getItem(k); v = raw ? JSON.parse(raw) : undefined; } catch {}
+    if (v === undefined) return d;
+    if (FILE_STORE) { FILE_STORE[k] = v; LAN.storeSet(k, v); } // 1.2.0 ayarlarını dosyaya taşı
+    return v;
+  },
+  set(k, v) {
+    if (FILE_STORE) { FILE_STORE[k] = v; LAN.storeSet(k, v); }
+    try { localStorage.setItem(k, JSON.stringify(v)); } catch {}
+  },
 };
 
 const ICONS = window.ICONS;
@@ -55,7 +67,7 @@ const COLORS = ['#5865f2', '#eb459e', '#ed4245', '#f0b232', '#57f287', '#23a55a'
 const DEFAULT_SETTINGS = {
   inputDevice: 'default', outputDevice: 'default', inputGain: 100, outputVolume: 100,
   echo: true, noise: true, agc: false, mode: 'vad', threshold: -55, autoThreshold: false,
-  pttBind: null, pttDelay: 200, bitrate: 96, userVolumes: {}, sounds: true, notify: true,
+  pttDelay: 200, bitrate: 96, userVolumes: {}, sounds: true, notify: true,
   screenQuality: '1080p30', screenAudio: false, hear: false,
 };
 const S = {
@@ -65,6 +77,7 @@ const S = {
   channels: [], messages: {}, more: {}, users: {}, online: new Set(), voice: {},
   view: { type: 'text', ch: 'text-genel' }, lastText: 'text-genel', unread: {}, typing: {},
   muted: store.get('lc_muted', false), deaf: store.get('lc_deaf', false), voiceWant: null,
+  binds: {},
 };
 const saveSettings = () => store.set('lc_settings', S.settings);
 const user = (id) => S.users[id] || (id === S.me?.id ? S.me : { id, name: 'Bilinmeyen', color: '#80848e' });
@@ -531,9 +544,8 @@ function renderReactions(m) {
 }
 function mentionsMe(text) {
   if (!text) return false;
-  const n = S.me.name.toLowerCase();
-  const t = text.toLowerCase();
-  return t.includes('@' + n) || t.includes('@herkes') || t.includes('@everyone');
+  // "@ali" yazınca "alican" etiketlenmiş sayılmasın: ismin ardından harf/rakam gelmemeli.
+  return ['herkes', 'everyone', S.me.name].some((n) => new RegExp(`@${n.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?![\\p{L}\\d])`, 'iu').test(text));
 }
 // ---- Twemoji ----
 const EMOJI_RE = /(?:[\u{1F1E6}-\u{1F1FF}]{2}|[#*0-9]️?⃣|\p{Extended_Pictographic}(?:️|\p{Emoji_Modifier})?(?:‍\p{Extended_Pictographic}(?:️|\p{Emoji_Modifier})?)*)/gu;
@@ -763,8 +775,10 @@ function setupComposer() {
 async function sendComposer() {
   const input = $('#input');
   let text = input.value.trim();
+  if (!text && !S.attachments.length) return;
+  // Bağlantı yokken gönderilen mesaj sessizce kayboluyordu; yazılanı koru ve haber ver.
+  if (!S.ws || S.ws.readyState !== 1) return toast('Bağlantı yok, mesaj gönderilmedi. Yeniden bağlanınca tekrar dene.');
   const files = S.attachments.splice(0);
-  if (!text && !files.length) return;
   text = text.replace(/(^|\s)(:-?\)|:D|:d|xD|XD|;\)|:\(|:'\(|:P|:p|:O|:o|<\/?3|:\*|B\)|:\|)(?=\s|$)/g, (x, pre, code) => pre + (EMOJI_SHORT[code] || code));
   const ch = S.view.ch;
   const reply = S.replyTo?.id || '';
@@ -873,6 +887,7 @@ async function startRecording() {
       if (!r.send) return;
       const dur = (Date.now() - r.start) / 1000;
       if (dur < 0.6) return toast('Kayıt çok kısa.');
+      if (!S.ws || S.ws.readyState !== 1) return toast('Bağlantı yok, sesli mesaj gönderilemedi.');
       const data = await readAsDataURL(new Blob(r.chunks, { type: 'audio/webm' }));
       send({ t: 'msg', ch: r.ch, kind: 'voice', data, dur, name: 'sesli-mesaj.webm', reply: S.replyTo?.id || '' });
       clearReply();
@@ -1529,7 +1544,10 @@ function profileCard(id, e) {
 
 // ============ Ayarlar ============
 let settingsOpen = false;
+let settingsShow = null;
 async function openSettings(tab = 'profile') {
+  // Ayarlar zaten açıksa (ör. tepsi menüsünden) ikinci bir pencere açma, sadece sekmeyi değiştir.
+  if (settingsOpen && settingsShow) return settingsShow(tab);
   settingsOpen = true;
   const wrap = el('div', { class: 'settings' });
   const nav = el('nav');
@@ -1540,27 +1558,32 @@ async function openSettings(tab = 'profile') {
   ];
   const cleanup = [];
   const show = async (k) => {
+    if (capturingBind) LAN.cancelCapture();
     cleanup.splice(0).forEach((f) => f());
     tab = k;
     nav.innerHTML = '';
     for (const [key, label] of tabs) nav.append(label ? el('button', { class: key === k ? 'on' : '', onclick: () => show(key) }, label) : el('div', { class: 't' }, key));
+    if (S.version) nav.append(el('div', { class: 's-version' }, `LanChat v${S.version}`));
     content.innerHTML = '';
     const page = el('div');
     content.append(page);
     await PAGES[k](page, cleanup);
   };
   const close = () => {
+    if (capturingBind) LAN.cancelCapture();
     cleanup.splice(0).forEach((f) => f());
     settingsOpen = false;
+    settingsShow = null;
     wrap.remove();
     applyAudioSettings();
     if (!V.ch) stopMic();
     document.removeEventListener('keydown', onKey);
   };
-  const onKey = (e) => e.key === 'Escape' && !$('#layer').children.length && close();
+  const onKey = (e) => e.key === 'Escape' && !capturingBind && !$('#layer').children.length && close();
   document.addEventListener('keydown', onKey);
   wrap.append(nav, content, el('button', { class: 'close-s', title: 'Kapat (Esc)', html: ic('x', 18), onclick: close }));
   document.body.append(wrap);
+  settingsShow = show;
   show(tab);
 }
 function toggleRow(title, desc, value, onChange) {
@@ -1637,9 +1660,9 @@ const PAGES = {
     const drawMode = () => {
       modeBox.innerHTML = '';
       modeBox.append(
-        el('div', { class: `radio${st.mode === 'vad' ? ' on' : ''}`, onclick: () => { setS('mode', 'vad'); syncPtt(); drawMode(); } }, el('b', {}, 'Ses etkinliği'), el('span', { class: 'muted small' }, 'Konuşunca otomatik açılır')),
-        el('div', { class: `radio${st.mode === 'ptt' ? ' on' : ''}`, onclick: () => { setS('mode', 'ptt'); syncPtt(); drawMode(); } }, el('b', {}, 'Bas-konuş'), el('span', { class: 'muted small' }, 'Tuşa basılıyken açılır (oyun içinde de çalışır)')));
-      if (st.mode === 'ptt') modeBox.append(pttBindRow(), sliderRow('Bas-konuş bırakma gecikmesi', 0, 1000, st.pttDelay, (v) => `${v} ms`, (v) => setS('pttDelay', v)));
+        el('div', { class: `radio${st.mode === 'vad' ? ' on' : ''}`, onclick: () => { setS('mode', 'vad'); drawMode(); } }, el('b', {}, 'Ses etkinliği'), el('span', { class: 'muted small' }, 'Konuşunca otomatik açılır')),
+        el('div', { class: `radio${st.mode === 'ptt' ? ' on' : ''}`, onclick: () => { setS('mode', 'ptt'); drawMode(); } }, el('b', {}, 'Bas-konuş'), el('span', { class: 'muted small' }, 'Tuşa basılıyken açılır (oyun içinde de çalışır)')));
+      if (st.mode === 'ptt') modeBox.append(bindRow('ptt', drawMode), sliderRow('Bas-konuş bırakma gecikmesi', 0, 1000, st.pttDelay, (v) => `${v} ms`, (v) => setS('pttDelay', v)));
     };
     drawMode();
     const reopen = async () => { await startMic(); };
@@ -1666,11 +1689,18 @@ const PAGES = {
   },
 
   keys(page) {
+    const rows = el('div', { class: 'bind-list' });
+    const draw = () => {
+      rows.innerHTML = '';
+      for (const action of Object.keys(BIND_ACTIONS)) rows.append(bindRow(action, draw));
+    };
+    draw();
     page.append(el('h2', {}, 'Tuş Atamaları'),
-      el('div', { class: 'note' }, 'Bu kısayollar oyun içindeyken de çalışır.'),
-      el('div', { class: 'toggle' }, el('div', {}, 'Sustur / aç'), el('div', { class: 'kbd' }, 'Ctrl + Shift + M')),
-      el('div', { class: 'toggle' }, el('div', {}, 'Sağırlaştır / aç'), el('div', { class: 'kbd' }, 'Ctrl + Shift + D')),
-      el('div', { class: 'toggle' }, el('div', {}, 'Bas-konuş (Ses ve Mikrofon → Giriş modu)'), pttBindRow(true)));
+      el('div', { class: 'note' }, 'Kısayollar oyun içindeyken de çalışır. Kombinasyon atamak için tuşları birlikte basılı tut (ör. Ctrl + Shift + M) ve bırak. Fare yan tuşları da atanabilir. Atama sırasında Esc ile iptal edebilirsin.'),
+      ...(hookOk ? [] : [el('div', { class: 'note warn' }, 'Global tuş dinleyici yüklenemedi. Kısayollar değiştirilemez; Sustur için Ctrl + Shift + M, Sağırlaştır için Ctrl + Shift + D çalışır.')]),
+      rows,
+      el('div', { style: { display: 'flex', gap: '8px', marginTop: '8px' } },
+        el('button', { class: 'btn subtle', disabled: !hookOk, onclick: async () => { S.binds = await LAN.resetBinds(); draw(); toast('Kısayollar varsayılana döndü.'); } }, 'Varsayılanlara dön')));
   },
 
   screen(page) {
@@ -1758,30 +1788,86 @@ async function squareImage(file, size) {
   return c.toDataURL('image/jpeg', 0.88);
 }
 
-// ---- Bas-konuş ----
+// ---- Kısayollar / bas-konuş ----
 let hookOk = false;
-function pttBindRow() {
-  const b = S.settings.pttBind;
-  const k = el('div', { class: 'kbd' }, b ? b.name : 'Atanmadı');
-  const btn = el('button', { class: 'btn subtle' }, 'Tuş ata');
-  btn.onclick = async () => {
-    k.textContent = 'Bir tuşa bas…';
-    k.classList.add('wait');
-    let bind = null;
-    if (hookOk) bind = await LAN.captureBind();
-    else bind = await new Promise((res) => {
-      const h = (e) => { e.preventDefault(); window.removeEventListener('keydown', h, true); res({ type: 'dom', code: e.code, name: e.code.replace(/^Key|^Digit/, '') }); };
-      window.addEventListener('keydown', h, true);
-    });
-    k.classList.remove('wait');
-    if (bind) { S.settings.pttBind = bind; saveSettings(); syncPtt(); }
-    k.textContent = S.settings.pttBind ? S.settings.pttBind.name : 'Atanmadı';
-  };
-  return el('div', { style: { display: 'flex', gap: '8px', alignItems: 'center' } }, k, btn);
+let capturingBind = false;
+const BIND_ACTIONS = {
+  mute: ['Sustur / aç', 'Mikrofonunu kapatır ya da açar.'],
+  deaf: ['Sağırlaştır / aç', 'Hem mikrofonu hem gelen sesi kapatır.'],
+  ptt: ['Bas-konuş', 'Basılı tuttuğun sürece mikrofon açık kalır.'],
+  overlay: ['Overlay\'i göster / gizle', 'Oyun içi overlay\'i açar ya da kapatır.'],
+};
+// Ekranda gösterilecek tuş adlarını klavye düzenine göre düzelt (ör. Türkçe Q'da "Backquote" yerine ").
+function refineLabel(combo, domKeys) {
+  if (!combo.parts) return combo.label;
+  return combo.parts.map((p) => {
+    if (!p.name) return p.label;
+    const key = domKeys.get(p.name) || domKeys.get('Key' + p.name) || domKeys.get('Digit' + p.name);
+    return key && key.length === 1 && key.trim() ? key.toLocaleUpperCase('tr-TR') : p.label;
+  }).join(' + ');
 }
-function syncPtt() {
-  const b = S.settings.pttBind;
-  if (LAN) LAN.setConfig({ ptt: { enabled: S.settings.mode === 'ptt' && !!b && b.type !== 'dom', bind: b && b.type !== 'dom' ? b : null } });
+async function captureBindFor(action) {
+  if (capturingBind || !hookOk) return null;
+  capturingBind = true;
+  const domKeys = new Map();
+  // Yakalama sürerken tuşlar uygulamada başka bir şey yapmasın (Esc ayarları kapatmasın vb.).
+  const onKey = (e) => { e.preventDefault(); e.stopPropagation(); if (e.type === 'keydown' && e.key) domKeys.set(e.code, e.key); };
+  window.addEventListener('keydown', onKey, true);
+  window.addEventListener('keyup', onKey, true);
+  try {
+    const combo = await LAN.captureBind();
+    if (!combo) return null;
+    combo.label = refineLabel(combo, domKeys);
+    const r = await LAN.setBind(action, { keys: combo.keys, label: combo.label });
+    S.binds = r.binds;
+    if (r.moved) toast(`${combo.label} artık "${BIND_ACTIONS[action][0]}" için; "${BIND_ACTIONS[r.moved][0]}" kısayolu kaldırıldı.`, 4200);
+    afterBindChange(action);
+    return combo;
+  } finally {
+    // Esc'nin keyup'ı da yutulsun diye dinleyicileri bir an sonra kaldır.
+    setTimeout(() => { window.removeEventListener('keydown', onKey, true); window.removeEventListener('keyup', onKey, true); capturingBind = false; }, 150);
+  }
+}
+async function removeBind(action) {
+  const r = await LAN.setBind(action, null);
+  S.binds = r.binds;
+  afterBindChange(action);
+}
+function afterBindChange(action) {
+  if (action !== 'ptt') return;
+  if (S.binds.ptt && S.settings.mode !== 'ptt') {
+    setS('mode', 'ptt');
+    toast('Giriş modu "Bas-konuş" olarak ayarlandı.');
+  } else if (!S.binds.ptt && S.settings.mode === 'ptt') {
+    setS('mode', 'vad');
+    toast('Bas-konuş tuşu kaldırıldı; giriş modu "Ses etkinliği" oldu.');
+  }
+}
+// Tek bir kısayol satırı: ad, atanmış tuşlar, Değiştir ve Kaldır.
+function bindRow(action, redraw) {
+  const [title, desc] = BIND_ACTIONS[action];
+  const b = (S.binds || {})[action];
+  const kbd = el('div', { class: `kbd${b ? '' : ' empty'}` }, b ? b.label : 'Atanmadı');
+  const change = el('button', { class: 'btn subtle', disabled: !hookOk }, b ? 'Değiştir' : 'Ata');
+  const remove = el('button', { class: 'icon-btn', title: 'Kısayolu kaldır', disabled: !b || !hookOk, html: ic('x', 16), onclick: async () => { await removeBind(action); redraw(); } });
+  change.onclick = async () => {
+    if (capturingBind) return;
+    kbd.textContent = 'Tuşlara bas… (Esc: iptal)';
+    kbd.classList.add('wait');
+    change.disabled = remove.disabled = true;
+    await captureBindFor(action);
+    redraw();
+  };
+  let extra = null;
+  if (action === 'ptt' && b && S.settings.mode !== 'ptt') {
+    extra = el('div', { class: 'muted small' }, 'Giriş modun "Ses etkinliği"; bu tuş şu an çalışmıyor. ',
+      el('a', { href: '#', onclick: (e) => { e.preventDefault(); setS('mode', 'ptt'); redraw(); } }, 'Bas-konuşa geç'));
+  } else if (action === 'ptt' && !b && S.settings.mode === 'ptt') {
+    extra = el('div', { class: 'muted small warn-text' }, 'Bas-konuş modundasın ama tuş atanmamış; mikrofonun hiç açılmaz.');
+  }
+  return el('div', { class: 'toggle bind-row' },
+    el('div', {}, el('div', {}, title), el('div', { class: 'd' }, desc), extra),
+    el('div', { class: 'bind-ctl' }, kbd, change, remove));
 }
 function setPtt(down) {
   clearTimeout(V.pttTimer);
@@ -1790,8 +1876,6 @@ function setPtt(down) {
     V.ptt = true;
   } else V.pttTimer = setTimeout(() => { if (V.ptt && V.ch && !S.muted && !S.deaf) sfx('pttOff'); V.ptt = false; }, S.settings.pttDelay);
 }
-window.addEventListener('keydown', (e) => { const b = S.settings.pttBind; if (b && b.type === 'dom' && e.code === b.code && !e.repeat && S.settings.mode === 'ptt') setPtt(true); });
-window.addEventListener('keyup', (e) => { const b = S.settings.pttBind; if (b && b.type === 'dom' && e.code === b.code) setPtt(false); });
 
 // ============ Tepsi mini paneli ============
 let miniTimer = null;
@@ -1888,8 +1972,15 @@ function init() {
   $('#connecting-host').onclick = async () => { await LAN.forceHost(); $('#connecting-host').classList.add('hidden'); };
   setupComposer();
   if (LAN) {
-    LAN.onPtt((down) => S.settings.mode === 'ptt' && setPtt(down));
-    LAN.onHotkey((k) => (k === 'mute' ? toggleMute() : toggleDeaf()));
+    LAN.onPtt((down) => { if (!down || S.settings.mode === 'ptt') setPtt(down); });
+    LAN.onHotkey((k) => {
+      if (capturingBind) return;
+      if (k === 'mute') toggleMute();
+      else if (k === 'deaf') toggleDeaf();
+      else if (k === 'overlay-on' || k === 'overlay-off') toast(k === 'overlay-on' ? 'Overlay açıldı.' : 'Overlay kapatıldı.');
+    });
+    LAN.getConfig().then((c) => { S.binds = c.binds || {}; });
+    LAN.info().then((i) => { S.version = i.version; });
     LAN.onMiniAction(onMiniAction);
     LAN.onMiniRequest(() => { clearTimeout(miniTimer); miniTimer = null; LAN.miniState(miniSnapshot()); });
     LAN.onIdle((sec) => {
@@ -1897,7 +1988,7 @@ function init() {
       if (sec >= 600 && (S.me.status || 'online') === 'online') { S.me.status = 'idle'; S.autoIdled = true; saveProfile(); }
       else if (sec < 60 && S.autoIdled) { S.autoIdled = false; S.me.status = 'online'; saveProfile(); }
     });
-    LAN.hookAvailable().then((ok) => { hookOk = ok; if (!ok && S.settings.pttBind && S.settings.pttBind.type !== 'dom') S.settings.pttBind = null; syncPtt(); });
+    LAN.hookAvailable().then((ok) => { hookOk = ok; });
   }
   window.addEventListener('focus', () => {
     if (S.view.type === 'text' && S.unread[S.view.ch]) { delete S.unread[S.view.ch]; renderChannels(); }

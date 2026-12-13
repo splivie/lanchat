@@ -6,6 +6,7 @@ const crypto = require('crypto');
 const net = require('net');
 const { startServer } = require('./server');
 const { Discovery } = require('./discovery');
+const { Hotkeys, validBind, sameCombo, sortKeys, normId } = require('./hotkeys');
 
 // LAN'da gerçek IP adayları kullanılsın (mDNS gizleme kapalı), arka planda ses kısılmasın.
 app.commandLine.appendSwitch('disable-features', 'WebRtcHideLocalIpsWithMdns,CalculateNativeWinOcclusion');
@@ -13,6 +14,8 @@ app.commandLine.appendSwitch('disable-renderer-backgrounding');
 app.commandLine.appendSwitch('autoplay-policy', 'no-user-gesture-required');
 app.commandLine.appendSwitch('disable-background-timer-throttling');
 app.setAppUserModelId('LanChat');
+// Geliştirme: kurulu LanChat açıkken ayrı bir ayar klasörüyle test kopyası çalıştırmak için.
+if (process.env.LANCHAT_PROFILE) app.setPath('userData', path.resolve(process.env.LANCHAT_PROFILE));
 
 if (!app.requestSingleInstanceLock()) {
   app.quit();
@@ -25,8 +28,15 @@ let config = {
   closeToTray: true,
   autostart: false,
   overlay: { enabled: true, onlySpeaking: false, scale: 1, opacity: 0.85, display: 'primary', corner: 'tl' },
-  ptt: { enabled: false, bind: null },
+  binds: null, // eylem -> { keys: ['k29', 'k50'], label: 'Ctrl + M' } | null
 };
+const BIND_ACTIONS = ['mute', 'deaf', 'ptt', 'overlay'];
+const defaultBinds = () => ({
+  mute: { keys: ['k29', 'k42', 'k50'], label: 'Ctrl + Shift + M' },
+  deaf: { keys: ['k29', 'k42', 'k32'], label: 'Ctrl + Shift + D' },
+  ptt: null,
+  overlay: null,
+});
 let tray = null;
 let quitting = false;
 const startHidden = process.argv.includes('--hidden');
@@ -36,17 +46,77 @@ let hosted = null; // { server, info }
 let selectedSource = null;
 const discovery = new Discovery();
 
+// Yarım yazılmış dosya bırakmamak için önce geçici dosyaya yazıp yerine taşır.
+function writeJsonAtomic(file, obj) {
+  const tmp = `${file}.tmp`;
+  fs.writeFileSync(tmp, JSON.stringify(obj, null, 2));
+  fs.renameSync(tmp, file);
+}
+function readJson(file) {
+  for (const f of [file, `${file}.tmp`]) {
+    try {
+      return JSON.parse(fs.readFileSync(f, 'utf8'));
+    } catch {}
+  }
+  return null;
+}
+
 function loadConfig() {
-  try {
-    const c = JSON.parse(fs.readFileSync(configFile(), 'utf8'));
-    config = { ...config, ...c, overlay: { ...config.overlay, ...(c.overlay || {}) }, ptt: { ...config.ptt, ...(c.ptt || {}) } };
-  } catch {}
+  const c = readJson(configFile()) || {};
+  const { ptt: oldPtt, ...rest } = c;
+  config = { ...config, ...rest, overlay: { ...config.overlay, ...(c.overlay || {}) } };
+  if (!c.binds || typeof c.binds !== 'object') {
+    // 1.2.0'dan geçiş: kısayollar sabitti, bas-konuş tuşu config.ptt.bind içindeydi.
+    config.binds = defaultBinds();
+    const b = oldPtt && oldPtt.bind;
+    if (b && (b.type === 'key' || b.type === 'mouse') && Number.isFinite(b.code)) {
+      const keys = [`${b.type === 'mouse' ? 'm' : 'k'}${b.code}`];
+      config.binds.ptt = { keys, label: hotkeys.label(keys) };
+    }
+  }
+  const binds = {};
+  for (const a of BIND_ACTIONS) binds[a] = validBind(config.binds[a]) ? config.binds[a] : null;
+  config.binds = binds;
+  saveConfig();
 }
 function saveConfig() {
   try {
-    fs.writeFileSync(configFile(), JSON.stringify(config, null, 2));
-  } catch {}
+    writeJsonAtomic(configFile(), config);
+  } catch (e) {
+    console.warn('ayarlar kaydedilemedi', e.message);
+  }
 }
+
+// ---- Arayüz ayarları (ses, profil, efektler…) dosyada tutulur ----
+// localStorage, Windows kapanırken uygulama tepside açıkken diske yazılamayabiliyor; bu dosya hemen yazılır.
+const storeFile = () => path.join(app.getPath('userData'), 'settings.json');
+let uiStore = null;
+let uiStoreTimer = null;
+function loadUiStore() {
+  if (!uiStore) uiStore = readJson(storeFile()) || {};
+  return uiStore;
+}
+function flushUiStore() {
+  clearTimeout(uiStoreTimer);
+  uiStoreTimer = null;
+  if (!uiStore) return;
+  try {
+    writeJsonAtomic(storeFile(), uiStore);
+  } catch (e) {
+    console.warn('arayüz ayarları kaydedilemedi', e.message);
+  }
+}
+ipcMain.on('store-all', (e) => {
+  e.returnValue = loadUiStore();
+});
+ipcMain.on('store-set', (e, key, value) => {
+  if (typeof key !== 'string') return;
+  const s = loadUiStore();
+  if (value === undefined || value === null) delete s[key];
+  else s[key] = value;
+  clearTimeout(uiStoreTimer);
+  uiStoreTimer = setTimeout(flushUiStore, 300);
+});
 
 function createWindow() {
   win = new BrowserWindow({
@@ -82,6 +152,11 @@ function createWindow() {
   win.on('closed', () => {
     win = null;
     app.quit();
+  });
+  // Windows kapanırken/oturum kapanırken bekleyen ayarları hemen diske yaz.
+  win.on('session-end', () => {
+    flushUiStore();
+    saveConfig();
   });
 }
 
@@ -311,15 +386,14 @@ ipcMain.handle('info', () => {
 
 ipcMain.handle('get-config', () => config);
 ipcMain.handle('set-config', (e, partial) => {
-  const prevPtt = JSON.stringify(config.ptt);
-  config = { ...config, ...partial };
+  const { binds, ptt, ...safe } = partial || {}; // kısayollar yalnızca set-bind ile değişir
+  config = { ...config, ...safe };
   saveConfig();
-  if (JSON.stringify(config.ptt) !== prevPtt) setupPtt();
-  if (partial.overlay) {
+  if (safe.overlay) {
     positionOverlay();
     updateOverlay(lastOverlayState);
   }
-  if ('autostart' in partial) applyAutostart();
+  if ('autostart' in safe) applyAutostart();
   return config;
 });
 
@@ -351,10 +425,9 @@ ipcMain.handle('select-source', (e, id, audio) => {
   selectedSource = { id, audio };
 });
 
-// ---- Bas-konuş (global, oyun içindeyken de çalışır) ----
+// ---- Kısayollar (global, oyun içindeyken de çalışır; kombinasyon ve fare tuşları) ----
 let hook = null;
-let pttDown = false;
-let capturing = null;
+let hookStarted = false;
 function loadHook() {
   if (hook !== null) return hook;
   try {
@@ -365,63 +438,80 @@ function loadHook() {
   }
   return hook;
 }
-function keyName(code) {
+function keyNames() {
   const h = loadHook();
-  if (!h) return String(code);
-  for (const [k, v] of Object.entries(h.UiohookKey)) if (v === code) return k;
-  return `Tuş ${code}`;
+  const out = {};
+  if (h) for (const [name, code] of Object.entries(h.UiohookKey)) if (!(code in out)) out[code] = name;
+  return out;
 }
-let hookStarted = false;
-function setupPtt() {
+const hotkeys = new Hotkeys({ onAction: onHotkeyAction });
+function onHotkeyAction(action, down) {
+  if (action === 'ptt') return win && win.webContents.send('ptt', down);
+  if (!down) return;
+  if (action === 'overlay') {
+    config.overlay = { ...config.overlay, enabled: !config.overlay.enabled };
+    saveConfig();
+    updateOverlay(lastOverlayState);
+    return win && win.webContents.send('hotkey', config.overlay.enabled ? 'overlay-on' : 'overlay-off');
+  }
+  if (win) win.webContents.send('hotkey', action);
+}
+function startHook() {
   const h = loadHook();
-  if (!h) return;
-  const need = (config.ptt.enabled && config.ptt.bind) || capturing;
-  if (need && !hookStarted) {
-    h.uIOhook.on('keydown', (e) => onInput('key', e.keycode, true));
-    h.uIOhook.on('keyup', (e) => onInput('key', e.keycode, false));
-    h.uIOhook.on('mousedown', (e) => onInput('mouse', e.button, true));
-    h.uIOhook.on('mouseup', (e) => onInput('mouse', e.button, false));
-    h.uIOhook.start();
-    hookStarted = true;
-  } else if (!need && hookStarted) {
-    h.uIOhook.removeAllListeners();
-    h.uIOhook.stop();
-    hookStarted = false;
-  }
+  if (!h || hookStarted) return;
+  h.uIOhook.on('keydown', (e) => hotkeys.input('k', e.keycode, true));
+  h.uIOhook.on('keyup', (e) => hotkeys.input('k', e.keycode, false));
+  h.uIOhook.on('mousedown', (e) => hotkeys.input('m', e.button, true));
+  h.uIOhook.on('mouseup', (e) => hotkeys.input('m', e.button, false));
+  h.uIOhook.start();
+  hookStarted = true;
 }
-function onInput(type, code, down) {
-  if (capturing && down) {
-    if (type === 'mouse' && code === 1) return; // sol tık atanmaz
-    const c = capturing;
-    capturing = null;
-    c({ type, code, name: type === 'mouse' ? `Fare ${code}` : keyName(code) });
-    setupPtt();
-    return;
-  }
-  const b = config.ptt.bind;
-  if (!config.ptt.enabled || !b || b.type !== type || b.code !== code) return;
-  if (pttDown === down) return;
-  pttDown = down;
-  if (win) win.webContents.send('ptt', down);
+function applyBinds() {
+  hotkeys.setBinds(config.binds);
+  globalShortcut.unregisterAll();
+  if (loadHook()) return startHook();
+  // Yedek: global dinleyici yüklenemezse eski sabit kısayollar çalışsın.
+  globalShortcut.register('CommandOrControl+Shift+M', () => onHotkeyAction('mute', true));
+  globalShortcut.register('CommandOrControl+Shift+D', () => onHotkeyAction('deaf', true));
 }
+ipcMain.handle('hook-available', () => !!loadHook());
 ipcMain.handle('capture-bind', () => {
   if (!loadHook()) return null;
-  return new Promise((resolve) => {
-    capturing = resolve;
-    setupPtt();
-    setTimeout(() => {
-      if (capturing === resolve) {
-        capturing = null;
-        setupPtt();
-        resolve(null);
-      }
-    }, 10000);
-  });
+  startHook();
+  return hotkeys.startCapture();
 });
-ipcMain.handle('hook-available', () => !!loadHook());
+ipcMain.handle('cancel-capture', () => hotkeys.cancelCapture());
+// combo: { keys, label } | null (kaldır). Aynı kombinasyon başka eylemdeyse oradan alınır.
+ipcMain.handle('set-bind', (e, action, combo) => {
+  if (!BIND_ACTIONS.includes(action)) return { binds: config.binds, moved: null };
+  let moved = null;
+  let next = null;
+  if (combo && validBind(combo)) {
+    const keys = sortKeys(combo.keys.map(normId));
+    next = { keys, label: String(combo.label || hotkeys.label(keys)).slice(0, 80) };
+    for (const a of BIND_ACTIONS) {
+      if (a !== action && config.binds[a] && sameCombo(config.binds[a].keys, keys)) {
+        config.binds[a] = null;
+        moved = a;
+      }
+    }
+  }
+  config.binds = { ...config.binds, [action]: next };
+  saveConfig();
+  applyBinds();
+  return { binds: config.binds, moved };
+});
+ipcMain.handle('reset-binds', () => {
+  config.binds = defaultBinds();
+  saveConfig();
+  applyBinds();
+  return config.binds;
+});
 
 app.whenReady().then(() => {
+  hotkeys.keyNames = keyNames();
   loadConfig();
+  loadUiStore();
   const ses = session.defaultSession;
   ses.setPermissionRequestHandler((wc, perm, cb) => cb(true));
   ses.setPermissionCheckHandler(() => true);
@@ -442,15 +532,17 @@ app.whenReady().then(() => {
   setInterval(() => {
     if (win) win.webContents.send('idle', powerMonitor.getSystemIdleTime());
   }, 30000);
-  globalShortcut.register('CommandOrControl+Shift+M', () => win && win.webContents.send('hotkey', 'mute'));
-  globalShortcut.register('CommandOrControl+Shift+D', () => win && win.webContents.send('hotkey', 'deaf'));
-  setupPtt();
+  // Uykudan/kilitten dönünce kaçırılmış tuş bırakmaları yüzünden takılı kalmasın.
+  powerMonitor.on('resume', () => hotkeys.releaseAll());
+  powerMonitor.on('unlock-screen', () => hotkeys.releaseAll());
+  applyBinds();
 });
 
 app.on('second-instance', showWin);
 app.on('before-quit', () => (quitting = true));
 
 app.on('will-quit', () => {
+  flushUiStore();
   globalShortcut.unregisterAll();
   if (hookStarted) hook.uIOhook.stop();
   if (hosted) hosted.server.close();

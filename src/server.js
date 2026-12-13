@@ -25,10 +25,13 @@ function defaultState() {
 }
 
 function loadState(file) {
-  try {
-    const s = JSON.parse(fs.readFileSync(file, 'utf8'));
-    if (s && Array.isArray(s.channels)) return { ...defaultState(), ...s };
-  } catch {}
+  // Asıl dosya bozuksa yarıda kalmış son yazmayı (.tmp) dene.
+  for (const f of [file, `${file}.tmp`]) {
+    try {
+      const s = JSON.parse(fs.readFileSync(f, 'utf8'));
+      if (s && Array.isArray(s.channels)) return { ...defaultState(), ...s };
+    } catch {}
+  }
   return defaultState();
 }
 
@@ -70,12 +73,23 @@ function startServer({ port = 47801, dataFile } = {}) {
   const voice = {}; // userId -> { ch, muted, deaf, speaking, sharing, ws }
   let saveTimer = null;
 
+  // Önce geçici dosyaya yaz, sonra yerine taşı: yazma yarıda kalırsa (elektrik, zorla kapatma)
+  // eski geçmiş bozulmaz. Eskiden yarım dosya okunamayınca tüm mesaj geçmişi sıfırlanıyordu.
+  const writeState = (sync) => {
+    const tmp = `${dataFile}.tmp`;
+    const data = JSON.stringify(state);
+    if (sync) {
+      fs.writeFileSync(tmp, data);
+      return fs.renameSync(tmp, dataFile);
+    }
+    fs.writeFile(tmp, data, (err) => {
+      if (!err) fs.rename(tmp, dataFile, () => {});
+    });
+  };
   const save = () => {
     if (!dataFile) return;
     clearTimeout(saveTimer);
-    saveTimer = setTimeout(() => {
-      fs.writeFile(dataFile, JSON.stringify(state), () => {});
-    }, 1500);
+    saveTimer = setTimeout(() => writeState(false), 1500);
   };
 
   const online = () => [...new Set([...sockets.values()].map((s) => s.userId).filter(Boolean))];
@@ -291,7 +305,14 @@ function startServer({ port = 47801, dataFile } = {}) {
           for (const ws of sockets.keys()) ws.terminate();
           wss.close();
           server.close();
-          if (dataFile) fs.writeFileSync(dataFile, JSON.stringify(state));
+          clearTimeout(saveTimer);
+          if (dataFile) {
+            try {
+              writeState(true);
+            } catch (e) {
+              console.warn('sunucu durumu kaydedilemedi', e.message);
+            }
+          }
         },
       });
     });
@@ -309,8 +330,15 @@ function startServer({ port = 47801, dataFile } = {}) {
         }
         if (!m || typeof m.t !== 'string') return;
         if (m.t !== 'hello' && !s.userId) return;
-        const h = handlers[m.t];
-        if (h) h(ws, s, m);
+        const h = Object.prototype.hasOwnProperty.call(handlers, m.t) && handlers[m.t];
+        // Bozuk/beklenmedik bir mesaj ana süreci çökertip herkesi düşürmesin.
+        if (h) {
+          try {
+            h(ws, s, m);
+          } catch (e) {
+            console.warn('mesaj işlenemedi', m.t, e.message);
+          }
+        }
       });
       ws.on('close', () => {
         sockets.delete(ws);
